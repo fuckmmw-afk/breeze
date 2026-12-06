@@ -181,18 +181,19 @@ public final class TunnelManager: ObservableObject {
         } catch {
             let nsError = error as NSError
             EventLog.shared.add("last disconnect error: \(Self.describe(error))")
-            // pluginFailed: iOS could not launch the extension, typically a VPN profile bound to an
-            // older signature of the app; recreate the profile once and retry
-            if failedStart, nsError.domain == NEVPNConnectionErrorDomain, nsError.code == 12, !recoveryAttempted, let lastStart {
+            // 12 pluginFailed / 13 configurationNotFound / 14 pluginDisabled: the VPN profile is bound
+            // to an older signature of the app (iOS shows "Update required" in Settings → VPN);
+            // recreate the profile once and retry
+            if failedStart, nsError.domain == NEVPNConnectionErrorDomain, Self.staleProfileCodes.contains(nsError.code), !recoveryAttempted, let lastStart {
                 recoveryAttempted = true
-                EventLog.shared.add("pluginFailed: recreating VPN profile and retrying")
+                EventLog.shared.add("profile error \(nsError.code): recreating VPN profile and retrying")
                 lastError = nil
                 await recreateProfile()
                 await start(config: lastStart.config, runtime: lastStart.runtime, group: lastStart.group, onDemand: lastStart.onDemand, isRetry: true)
                 return
             }
-            if nsError.domain == NEVPNConnectionErrorDomain, nsError.code == 12 {
-                lastError = "iOS не смогла запустить VPN-расширение (ошибка 12). Переподпишите приложение вместе с расширениями и удалите профиль Breeze в Настройки → Основные → VPN, затем подключитесь снова."
+            if nsError.domain == NEVPNConnectionErrorDomain, Self.staleProfileCodes.contains(nsError.code) {
+                lastError = "iOS не смогла запустить VPN-расширение (ошибка \(nsError.code)). Переподпишите приложение вместе с расширениями и удалите профиль Breeze в Настройки → Основные → VPN, затем подключитесь снова."
                 return
             }
             if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
@@ -205,6 +206,46 @@ public final class TunnelManager: ObservableObject {
                 lastError = "\(nsError.localizedDescription) [\(nsError.domain) \(nsError.code)]"
             }
         }
+    }
+
+    /// NEVPNConnectionError codes that mean the saved profile no longer matches the installed app.
+    static let staleProfileCodes: Set<Int> = [12, 13, 14]
+
+    /// Identity of the installed app build + signature. When it changes (update or re-sign),
+    /// the saved VPN profile may still point at the old signature, so it is recreated before
+    /// the first start of the new install.
+    private static var installFingerprint: String {
+        var parts: [String] = []
+        let info = Bundle.main.infoDictionary
+        parts.append(info?["CFBundleShortVersionString"] as? String ?? "")
+        parts.append(info?["CFBundleVersion"] as? String ?? "")
+        let fm = FileManager.default
+        for url in [Bundle.main.executableURL, Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")].compactMap({ $0 }) {
+            if let attrs = try? fm.attributesOfItem(atPath: url.path) {
+                parts.append("\((attrs[.size] as? NSNumber)?.intValue ?? 0)")
+                parts.append("\(Int((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0))")
+            }
+        }
+        // the bundle path changes on every (re)install
+        parts.append(Bundle.main.bundleURL.deletingLastPathComponent().lastPathComponent)
+        return parts.joined(separator: "|")
+    }
+
+    private static let fingerprintKey = "breeze.profileInstallFingerprint"
+
+    /// Drops a profile saved by a previous install of the app, once per install.
+    private func refreshProfileForNewInstall() async {
+        let fingerprint = Self.installFingerprint
+        let saved = UserDefaults.standard.string(forKey: Self.fingerprintKey)
+        guard saved != fingerprint else { return }
+        if let manager, Self.isActive(manager.connection.status) {
+            return
+        }
+        if saved != nil || manager != nil {
+            EventLog.shared.add("new app install detected: recreating VPN profile")
+            await recreateProfile()
+        }
+        UserDefaults.standard.set(fingerprint, forKey: Self.fingerprintKey)
     }
 
     private func ensureManager() async throws -> NETunnelProviderManager {
@@ -267,6 +308,10 @@ public final class TunnelManager: ObservableObject {
         isBusy = true
         defer { isBusy = false }
         do {
+            if !isRetry {
+                if manager == nil { await load() }
+                await refreshProfileForNewInstall()
+            }
             let manager = try await ensureManager()
             // enable + On Demand go into one save before starting, never while connecting
             var changed = false
