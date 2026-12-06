@@ -5,10 +5,21 @@ import NetworkExtension
 public struct TunnelRuntimeOptions: Codable {
     public var excludeAPNs: Bool = true
     public var systemProxyEnabled: Bool = false
+    /// Keep the domain journal (Маршруты → Журнал доменов).
+    public var domainJournal: Bool = true
 
-    public init(excludeAPNs: Bool = true, systemProxyEnabled: Bool = false) {
+    public init(excludeAPNs: Bool = true, systemProxyEnabled: Bool = false, domainJournal: Bool = true) {
         self.excludeAPNs = excludeAPNs
         self.systemProxyEnabled = systemProxyEnabled
+        self.domainJournal = domainJournal
+    }
+
+    public init(from decoder: Decoder) throws {
+        // runtimes saved by older versions lack the newer keys
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        excludeAPNs = (try? c.decode(Bool.self, forKey: .excludeAPNs)) ?? true
+        systemProxyEnabled = (try? c.decode(Bool.self, forKey: .systemProxyEnabled)) ?? false
+        domainJournal = (try? c.decode(Bool.self, forKey: .domainJournal)) ?? true
     }
 }
 
@@ -136,6 +147,9 @@ open class BreezeTunnelProvider: NEPacketTunnelProvider {
         self?.diag.write(message)
         self?.writeMessage("(breeze) \(message)")
     }
+    lazy var journal = DomainJournalRecorder { [weak self] message in
+        self?.diag.write(message)
+    }
 
     override public init() {
         super.init()
@@ -233,6 +247,16 @@ open class BreezeTunnelProvider: NEPacketTunnelProvider {
 
         automation.configure(config: config, fresh: true)
         try startServiceFallingBack(config)
+        applyJournal()
+    }
+
+    /// Starts, reattaches or stops the domain journal to match the runtime options.
+    private func applyJournal() {
+        if runtimeOptions.domainJournal {
+            journal.start(directory: sharedDirectory)
+        } else {
+            journal.stop()
+        }
     }
 
     /// The loopback Clash API is a convenience for the app; never let a busy port keep the tunnel down.
@@ -358,6 +382,7 @@ open class BreezeTunnelProvider: NEPacketTunnelProvider {
         automation.configure(config: config, fresh: false)
         do {
             try startServiceFallingBack(config)
+            applyJournal()
         } catch {
             diag.write("reload FAILED \(error.localizedDescription)")
             cancelTunnelWithError(error)
@@ -371,6 +396,8 @@ open class BreezeTunnelProvider: NEPacketTunnelProvider {
     override open func stopTunnel(with reason: NEProviderStopReason) async {
         writeMessage("(breeze) stopping, reason: \(reason.rawValue)")
         diag.write("stopTunnel: reason \(reason.rawValue)")
+        journal.flushNow()
+        journal.stop()
         stopService()
         if let server = commandServer {
             try? await Task.sleep(nanoseconds: 100 * NSEC_PER_MSEC)
@@ -396,6 +423,12 @@ open class BreezeTunnelProvider: NEPacketTunnelProvider {
             return reply(ok: boxService != nil, error: boxService == nil ? "reload failed" : nil)
         case "ping":
             return reply(ok: boxService != nil, error: nil)
+        case "journal-flush":
+            journal.flushNow()
+            return reply(ok: true, error: nil)
+        case "journal-clear":
+            journal.clear()
+            return reply(ok: true, error: nil)
         default:
             return reply(ok: false, error: "unknown command")
         }

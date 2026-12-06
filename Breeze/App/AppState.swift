@@ -33,7 +33,8 @@ final class AppState: ObservableObject {
                 publishIntegrations()
             }
             if settings.needsReload(comparedTo: oldValue) {
-                scheduleReload()
+                // sorting domains comes in bursts: one reload after the burst, not one per swipe
+                scheduleReload(delay: settings.onlyRoutesChanged(comparedTo: oldValue) ? 2500 : 600)
             }
         }
     }
@@ -313,7 +314,7 @@ final class AppState: ObservableObject {
     }
 
     var runtime: TunnelRuntimeOptions {
-        TunnelRuntimeOptions(excludeAPNs: settings.excludeAPNs, systemProxyEnabled: false)
+        TunnelRuntimeOptions(excludeAPNs: settings.excludeAPNs, systemProxyEnabled: false, domainJournal: settings.domainJournal)
     }
 
     func toggle() async {
@@ -341,11 +342,11 @@ final class AppState: ObservableObject {
     }
 
     /// Re-applies the config to a running tunnel (debounced).
-    func scheduleReload() {
+    func scheduleReload(delay: UInt64 = 600) {
         guard !loading, tunnel.isConnected else { return }
         reloadTask?.cancel()
         reloadTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 600 * NSEC_PER_MSEC)
+            try? await Task.sleep(nanoseconds: delay * NSEC_PER_MSEC)
             guard !Task.isCancelled, let self else { return }
             await self.reloadNow()
         }
@@ -371,6 +372,29 @@ final class AppState: ObservableObject {
             statusClient.connect()
             groupClient.connect()
         }
+    }
+
+    // MARK: - Domain routes
+
+    /// Russian servers the РФ group uses.
+    var russiaMembers: [String] {
+        ConfigBuilder.russiaMembers(servers: servers, settings: settings)
+    }
+
+    /// Server the РФ group runs right now (live from the core), or nil.
+    var russiaCurrent: String? {
+        guard tunnel.isConnected,
+              let group = groupClient.groups.first(where: { $0.tag == ConfigBuilder.russiaTag }),
+              !group.selected.isEmpty
+        else { return nil }
+        return group.selected
+    }
+
+    /// Puts domains into a list (nil = take them out of every list).
+    func route(_ entries: [String], to group: RouteGroup?) {
+        var routes = settings.routes
+        routes.assign(entries, to: group)
+        settings.routes = routes
     }
 
     // MARK: - Selection & mode

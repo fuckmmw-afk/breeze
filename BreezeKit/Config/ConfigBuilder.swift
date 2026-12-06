@@ -7,6 +7,8 @@ public enum ConfigBuilder {
     public static let directTag = "direct"
     public static let wifiTag = "breeze-wifi"
     public static let cellularTag = "breeze-cellular"
+    /// Outbound of the РФ group: the fastest Russian server (or a fixed one).
+    public static let russiaTag = "breeze-ru"
 
     public static func automationTag(for kind: NetworkKind) -> String {
         kind == .wifi ? wifiTag : cellularTag
@@ -47,6 +49,15 @@ public enum ConfigBuilder {
             let members = settings.automation[kind].members(in: servers)
             return members.isEmpty ? nil : AutomationGroup(kind: kind, tag: automationTag(for: kind), members: members)
         }
+    }
+
+    /// Russian servers the РФ group uses (fixed server first if it is still in the subscription).
+    public static func russiaMembers(servers: [ServerNode], settings: AppSettings) -> [String] {
+        let members = settings.russiaServers.members(in: servers)
+        if let fixed = settings.russiaServers.fixed, servers.contains(where: { $0.name == fixed }) {
+            return [fixed]
+        }
+        return members
     }
 
     /// Rule-set files shipped inside BreezeKit.framework (downloaded at build time),
@@ -124,6 +135,33 @@ public enum ConfigBuilder {
                 ]))
             }
         }
+        let russia = russiaMembers(servers: servers, settings: settings)
+        let hasRussiaRules = !settings.routes.russia.isEmpty
+        if hasRussiaRules, !russia.isEmpty {
+            if russia.count == 1 {
+                outbounds.append(.object([
+                    "type": .string("selector"),
+                    "tag": .string(russiaTag),
+                    "outbounds": .array([.string(russia[0])]),
+                    "default": .string(russia[0]),
+                ]))
+            } else {
+                // a wide tolerance: every switch changes the IP Russian apps see, keep it rare
+                outbounds.append(.object([
+                    "type": .string("urltest"),
+                    "tag": .string(russiaTag),
+                    "outbounds": .array(russia.map { .string($0) }),
+                    "url": .string(settings.urlTestURL),
+                    "interval": .string("5m"),
+                    "tolerance": .int(150),
+                    "idle_timeout": .string("30m"),
+                    "interrupt_exist_connections": .bool(false),
+                ]))
+            }
+        }
+        // no Russian server found: the РФ list goes direct, which is the closest thing
+        let russiaOutbound = hasRussiaRules && !russia.isEmpty ? russiaTag : directTag
+
         for server in servers {
             var outbound = server.outbound
             outbound["tag"] = .string(server.name)
@@ -139,7 +177,7 @@ public enum ConfigBuilder {
             "dns": dns(settings, ruleSets: availableRuleSets(ruleSetDirectory)),
             "inbounds": .array([tun(settings)]),
             "outbounds": .array(outbounds),
-            "route": route(settings, ruleSets: availableRuleSets(ruleSetDirectory)),
+            "route": route(settings, ruleSets: availableRuleSets(ruleSetDirectory), russiaOutbound: russiaOutbound),
             // no cache_file: it would restore an old selector choice over the one picked in the app
             "experimental": .object([
                 "clash_api": clashAPI(settings, controller: controller),
@@ -189,8 +227,19 @@ public enum ConfigBuilder {
     private static func dns(_ settings: AppSettings, ruleSets: [String: String]) -> JSONValue {
         var rules: [JSONValue] = [
             .object(["clash_mode": .string(RoutingMode.direct.rawValue), "server": .string("dns-direct")]),
-            .object(["clash_mode": .string(RoutingMode.global.rawValue), "server": .string("dns-remote")]),
         ]
+        // the user's lists win over the mode: banks keep working in "everything via VPN" too
+        for group in RouteGroup.priority {
+            guard let match = domainMatch(settings.routes[group]) else { continue }
+            var rule = match
+            switch group {
+            case .block: rule["action"] = .string("reject")
+            case .russia, .direct: rule["server"] = .string("dns-direct")
+            case .vpn: rule["server"] = .string("dns-remote")
+            }
+            rules.append(.object(rule))
+        }
+        rules.append(.object(["clash_mode": .string(RoutingMode.global.rawValue), "server": .string("dns-remote")]))
         if settings.blockAds, ruleSets["geosite-category-ads-all"] != nil {
             rules.append(.object([
                 "rule_set": .array([.string("geosite-category-ads-all")]),
@@ -231,14 +280,52 @@ public enum ConfigBuilder {
         ])
     }
 
-    private static func route(_ settings: AppSettings, ruleSets available: [String: String]) -> JSONValue {
+    /// domain_suffix / domain_keyword part of a user list (nil if it has no domains).
+    static func domainMatch(_ list: [String]) -> [String: JSONValue]? {
+        var suffixes: [String] = [], keywords: [String] = []
+        for entry in list.compactMap(RouteEntry.init) {
+            switch entry {
+            case let .domain(value): suffixes.append(value)
+            case let .keyword(value): keywords.append(value)
+            case .ip: break
+            }
+        }
+        var rule: [String: JSONValue] = [:]
+        if !suffixes.isEmpty { rule["domain_suffix"] = .array(suffixes.map { .string($0) }) }
+        if !keywords.isEmpty { rule["domain_keyword"] = .array(keywords.map { .string($0) }) }
+        return rule.isEmpty ? nil : rule
+    }
+
+    /// ip_cidr part of a user list.
+    static func ipMatch(_ list: [String]) -> [String: JSONValue]? {
+        let cidrs = list.compactMap(RouteEntry.init).compactMap { entry -> String? in
+            if case let .ip(value) = entry { return DomainNames.cidr(value) }
+            return nil
+        }
+        return cidrs.isEmpty ? nil : ["ip_cidr": .array(cidrs.map { .string($0) })]
+    }
+
+    private static func route(_ settings: AppSettings, ruleSets available: [String: String], russiaOutbound: String) -> JSONValue {
         var rules: [JSONValue] = [
             .object(["action": .string("sniff")]),
             .object(["protocol": .string("dns"), "action": .string("hijack-dns")]),
             .object(["ip_is_private": .bool(true), "outbound": .string(directTag)]),
             .object(["clash_mode": .string(RoutingMode.direct.rawValue), "outbound": .string(directTag)]),
-            .object(["clash_mode": .string(RoutingMode.global.rawValue), "outbound": .string(selectorTag)]),
         ]
+        // the user's lists, before the global mode so they hold in "everything via VPN" too
+        for group in RouteGroup.priority {
+            for match in [domainMatch(settings.routes[group]), ipMatch(settings.routes[group])].compactMap({ $0 }) {
+                var rule = match
+                switch group {
+                case .block: rule["action"] = .string("reject")
+                case .russia: rule["outbound"] = .string(russiaOutbound)
+                case .direct: rule["outbound"] = .string(directTag)
+                case .vpn: rule["outbound"] = .string(selectorTag)
+                }
+                rules.append(.object(rule))
+            }
+        }
+        rules.append(.object(["clash_mode": .string(RoutingMode.global.rawValue), "outbound": .string(selectorTag)]))
         var used: [String] = []
         if settings.blockAds, available["geosite-category-ads-all"] != nil {
             rules.append(.object([

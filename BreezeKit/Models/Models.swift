@@ -296,6 +296,11 @@ public struct AppSettings: Codable, Equatable {
     /// How many servers are probed at once; results stream in as each one finishes.
     public var pingConcurrency = 32
     public var automation = NetworkAutomation()
+    /// The user's own domain lists (РФ-сервер / напрямую / блок / всегда VPN).
+    public var routes = DomainRoutes()
+    public var russiaServers = RussiaServers()
+    /// The tunnel keeps a journal of the domains it sees, for sorting them into the lists.
+    public var domainJournal = true
 
     public static let urlTestPresets: [(title: String, url: String)] = [
         ("Google", "https://www.gstatic.com/generate_204"),
@@ -311,7 +316,16 @@ public struct AppSettings: Codable, Equatable {
         bypassRussia != other.bypassRussia || blockAds != other.blockAds || enableIPv6 != other.enableIPv6
             || dns != other.dns || directDNS != other.directDNS || urlTestURL != other.urlTestURL
             || logLevel != other.logLevel || excludeAPNs != other.excludeAPNs
-            || automation != other.automation
+            || automation != other.automation || routes != other.routes || russiaServers != other.russiaServers
+            || domainJournal != other.domainJournal
+    }
+
+    /// Only the domain lists changed: worth a longer debounce, people sort many domains in a row.
+    public func onlyRoutesChanged(comparedTo other: AppSettings) -> Bool {
+        var a = self, b = other
+        a.routes = DomainRoutes()
+        b.routes = DomainRoutes()
+        return a == b && routes != other.routes
     }
 
     public init(from decoder: Decoder) throws {
@@ -336,5 +350,8 @@ public struct AppSettings: Codable, Equatable {
         connectOnDemand = (try? c.decode(Bool.self, forKey: .connectOnDemand)) ?? defaults.connectOnDemand
         pingConcurrency = (try? c.decode(Int.self, forKey: .pingConcurrency)) ?? defaults.pingConcurrency
         automation = (try? c.decode(NetworkAutomation.self, forKey: .automation)) ?? defaults.automation
+        routes = (try? c.decode(DomainRoutes.self, forKey: .routes)) ?? defaults.routes
+        russiaServers = (try? c.decode(RussiaServers.self, forKey: .russiaServers)) ?? defaults.russiaServers
+        domainJournal = (try? c.decode(Bool.self, forKey: .domainJournal)) ?? defaults.domainJournal
     }
 }

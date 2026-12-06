@@ -3,6 +3,7 @@ import SwiftUI
 enum AppTab: Hashable {
     case home
     case servers
+    case routes
     case subscriptions
     case settings
 }
@@ -20,6 +21,9 @@ struct RootView: View {
             ServersView()
                 .tabItem { Label("Серверы", systemImage: "globe.europe.africa.fill") }
                 .tag(AppTab.servers)
+            RoutesView()
+                .tabItem { Label("Маршруты", systemImage: "arrow.triangle.branch") }
+                .tag(AppTab.routes)
             SubscriptionsView()
                 .tabItem { Label("Подписки", systemImage: "square.stack.3d.up.fill") }
                 .tag(AppTab.subscriptions)

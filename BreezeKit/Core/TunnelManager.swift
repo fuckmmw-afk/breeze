@@ -324,10 +324,18 @@ public final class TunnelManager: ObservableObject {
 
     /// Pushes a fresh config into the running tunnel without dropping the VPN.
     public func reload(config: String, runtime: TunnelRuntimeOptions) async -> Bool {
+        await send(TunnelProtocol.Message(command: "reload", config: config, runtime: runtime))
+    }
+
+    /// A simple command to the running extension ("journal-flush", "journal-clear").
+    public func send(command: String) async -> Bool {
+        await send(TunnelProtocol.Message(command: command))
+    }
+
+    private func send(_ message: TunnelProtocol.Message) async -> Bool {
         guard let session = manager?.connection as? NETunnelProviderSession, status == .connected else {
             return false
         }
-        let message = TunnelProtocol.Message(command: "reload", config: config, runtime: runtime)
         guard let data = try? JSONEncoder().encode(message) else { return false }
         return await withCheckedContinuation { continuation in
             do {
