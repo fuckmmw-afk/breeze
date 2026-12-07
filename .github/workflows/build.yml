@@ -138,3 +138,94 @@ jobs:
           name: build-log
           path: build.log
           if-no-files-found: ignore
+
+  build-macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download rule-sets
+        run: |
+          cd BreezeKit/Resources/rules
+          for name in geosite-category-ads-all geosite-category-ru geosite-yandex geosite-vk; do
+            curl -fsSL --retry 3 -o $name.srs https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/$name.srs
+          done
+          curl -fsSL --retry 3 -o geoip-ru.srs https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs
+
+      - name: Download sing-box (universal)
+        run: |
+          V=${SING_BOX_VERSION#v}
+          mkdir -p Mac/Vendor "$RUNNER_TEMP/sb"
+          for arch in arm64 amd64; do
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/sb/$arch.tar.gz" "https://github.com/SagerNet/sing-box/releases/download/${SING_BOX_VERSION}/sing-box-$V-darwin-$arch.tar.gz"
+            tar -xzf "$RUNNER_TEMP/sb/$arch.tar.gz" -C "$RUNNER_TEMP/sb"
+          done
+          lipo -create "$RUNNER_TEMP/sb/sing-box-$V-darwin-arm64/sing-box" "$RUNNER_TEMP/sb/sing-box-$V-darwin-amd64/sing-box" -output Mac/Vendor/sing-box
+          chmod 755 Mac/Vendor/sing-box
+          codesign -f -s - Mac/Vendor/sing-box
+          lipo -info Mac/Vendor/sing-box
+          Mac/Vendor/sing-box version
+
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build app
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild \
+            -project Breeze.xcodeproj \
+            -scheme BreezeMac \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath build/mac \
+            -skipPackagePluginValidation \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build > build-mac.log 2>&1 || true
+          grep -E "BUILD (SUCCEEDED|FAILED)" build-mac.log || true
+          grep -q "BUILD SUCCEEDED" build-mac.log
+
+      - name: Error summary
+        if: failure()
+        run: grep -E "error:" build-mac.log | sort -u | head -150 || true
+
+      - name: Sign (ad-hoc) and check
+        run: |
+          APP=build/mac/Build/Products/Release/Breeze.app
+          codesign -f -s - "$APP/Contents/MacOS/breeze-helper"
+          codesign -f -s - "$APP/Contents/Resources/sing-box"
+          codesign -f -s - "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          for bin in "$APP/Contents/MacOS/Breeze" "$APP/Contents/MacOS/breeze-helper" "$APP/Contents/Resources/sing-box"; do lipo -info "$bin"; done
+          "$APP/Contents/MacOS/breeze-helper" --version
+          ls "$APP/Contents/Resources/rules"
+          plutil -p "$APP/Contents/Info.plist" | grep -E "Version|Minimum|Identifier"
+
+      - name: Package
+        run: |
+          APP=build/mac/Build/Products/Release/Breeze.app
+          mkdir -p dist dmg
+          ditto -c -k --keepParent "$APP" dist/Breeze-macOS.zip
+          cp -R "$APP" dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname Breeze -srcfolder dmg -ov -format UDZO dist/Breeze-macOS.dmg
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: breeze-macos
+          path: |
+            dist/Breeze-macOS.dmg
+            dist/Breeze-macOS.zip
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-mac-log
+          path: build-mac.log
+          if-no-files-found: ignore
