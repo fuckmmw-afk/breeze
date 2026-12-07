@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import SwiftUI
 
 struct SettingsView: View {
@@ -8,6 +9,8 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            SyncSection()
+
             Section("Маршрутизация") {
                 Toggle("Российские сайты напрямую", isOn: $state.settings.bypassRussia)
                     .help("В умном режиме .ru, .рф и российские сервисы идут мимо VPN")
@@ -95,5 +98,126 @@ struct SettingsView: View {
     private var appVersion: String {
         let info = Bundle.main.infoDictionary
         return "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
+    }
+}
+
+/// iPhone ⇄ Mac sync: create, join by key, QR for the iPhone camera.
+struct SyncSection: View {
+    @EnvironmentObject private var state: MacState
+    @ObservedObject private var sync = MacState.shared.sync
+    @State private var keyInput = ""
+    @State private var working = false
+    @State private var confirmLeave = false
+
+    var body: some View {
+        Section {
+            if sync.enabled {
+                HStack(alignment: .top, spacing: 18) {
+                    if let link = sync.link, let image = QRCode.image(link) {
+                        Image(nsImage: image)
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: 150, height: 150)
+                            .padding(6)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(.white))
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(sync.lastError == nil ? "Синхронизация включена" : "Ошибка синхронизации",
+                              systemImage: sync.lastError == nil ? "checkmark.icloud.fill" : "exclamationmark.icloud.fill")
+                            .foregroundStyle(sync.lastError == nil ? Theme.good : Theme.bad)
+                            .font(.headline)
+                        Text(statusLine).font(.callout).foregroundStyle(.secondary)
+                        Text("Наведите камеру iPhone на код или скопируйте ключ и вставьте его в Breeze на iPhone: Настройки → Синхронизация с Mac.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(sync.key ?? "")
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                        HStack {
+                            Button("Скопировать ключ") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(sync.key ?? "", forType: .string)
+                                state.show("Ключ скопирован")
+                            }
+                            Button {
+                                Task { await sync.sync() }
+                            } label: {
+                                if sync.syncing { ProgressView().controlSize(.small) } else { Text("Синхронизировать") }
+                            }
+                            .disabled(sync.syncing)
+                            Spacer()
+                            Button("Отключить", role: .destructive) { confirmLeave = true }
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            } else {
+                Text("Подписки, списки «Маршрутов», РФ-серверы и режим будут одинаковыми на iPhone и Mac. Хранятся на сервере fuckmmw.space под секретным ключом. Выбранный сервер у каждого устройства свой.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    TextField("Ключ с iPhone", text: $keyInput)
+                        .font(.body.monospaced())
+                    Button("Вставить") {
+                        keyInput = NSPasteboard.general.string(forType: .string) ?? ""
+                    }
+                    Button("Подключиться") {
+                        Task {
+                            working = true
+                            if await sync.join(keyInput) { state.show("Синхронизация подключена") }
+                            working = false
+                        }
+                    }
+                    .disabled(working || SyncEngine.normalize(keyInput) == nil)
+                }
+                HStack {
+                    Button("Начать с этого Mac") {
+                        Task {
+                            working = true
+                            await sync.create()
+                            working = false
+                        }
+                    }
+                    .disabled(working)
+                    if working { ProgressView().controlSize(.small) }
+                    Spacer()
+                }
+                if let error = sync.lastError {
+                    Text(error).font(.caption).foregroundStyle(Theme.bad)
+                }
+            }
+        } header: {
+            Text("Синхронизация с iPhone")
+        } footer: {
+            if !sync.enabled {
+                Text("Если на iPhone синхронизация уже включена, скопируйте там ключ и подключитесь — данные с сервера заменят подписки и списки на этом Mac.")
+            }
+        }
+        .confirmationDialog("Отключить синхронизацию на этом Mac?", isPresented: $confirmLeave) {
+            Button("Отключить", role: .destructive) { sync.leave() }
+        }
+    }
+
+    private var statusLine: String {
+        if let error = sync.lastError { return error }
+        var parts: [String] = []
+        if let date = sync.lastSync { parts.append("последний раз \(Format.relative(date))") }
+        if let device = sync.lastRemoteDevice { parts.append("изменения от: \(device)") }
+        return parts.isEmpty ? "ещё не синхронизировано" : parts.joined(separator: " · ")
+    }
+}
+
+enum QRCode {
+    static func image(_ text: String) -> NSImage? {
+        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(Data(text.utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)) else { return nil }
+        let rep = NSCIImageRep(ciImage: output)
+        let image = NSImage(size: rep.size)
+        image.addRepresentation(rep)
+        return image
     }
 }

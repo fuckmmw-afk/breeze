@@ -20,6 +20,7 @@ struct BreezeApp: App {
                 .task {
                     await state.tunnel.load()
                     await state.autoUpdateIfNeeded()
+                    await state.sync.sync()
                 }
                 .onOpenURL { url in
                     Task { await state.handle(url: url) }
@@ -31,6 +32,7 @@ struct BreezeApp: App {
                 Task {
                     await state.tunnel.load()
                     state.publishIntegrations()
+                    await state.sync.sync()
                 }
             }
         }

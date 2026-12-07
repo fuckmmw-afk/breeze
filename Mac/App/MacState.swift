@@ -31,7 +31,7 @@ private struct PersistedState: Codable {
 }
 
 @MainActor
-final class MacState: ObservableObject {
+final class MacState: ObservableObject, SyncHost {
     static let shared = MacState()
 
     @Published var subscriptions: [ProxySubscription] = [] { didSet { save() } }
@@ -71,6 +71,9 @@ final class MacState: ObservableObject {
 
     let core: CoreController
     let journal = DomainJournal()
+    /// iPhone ⇄ Mac sync through the owner's server.
+    let sync = SyncEngine(device: "Mac")
+    private var syncTimer: Task<Void, Never>?
 
     private var cancellables = Set<AnyCancellable>()
     private var reloadTask: Task<Void, Never>?
@@ -128,6 +131,20 @@ final class MacState: ObservableObject {
         journal.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        sync.host = self
+        sync.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in Task { await self?.sync.sync() } }
+            .store(in: &cancellables)
+        // the Mac stays open for days: pick up iPhone changes every few minutes too
+        syncTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 180 * NSEC_PER_SEC)
+                await self?.sync.sync()
+            }
+        }
         core.$status
             .removeDuplicates()
             .sink { [weak self] status in self?.statusChanged(status) }
@@ -140,6 +157,7 @@ final class MacState: ObservableObject {
                 await connect()
             }
             await autoUpdateIfNeeded()
+            await sync.sync()
         }
     }
 
@@ -155,6 +173,46 @@ final class MacState: ObservableObject {
         if let data = try? JSONEncoder().encode(state) {
             try? data.write(to: Self.stateURL, options: .atomic)
         }
+        sync.noteLocalChange()
+    }
+
+    // MARK: - Sync
+
+    var syncSnapshot: SyncSnapshot {
+        SyncSnapshot(subscriptions: subscriptions, active: activeSubscription?.id, settings: settings)
+    }
+
+    func applySync(_ incoming: SyncIncoming) {
+        if let mode = incoming.preferences?.routingMode, mode != settings.routingMode {
+            setMode(mode)
+        }
+        var updated = settings
+        incoming.routes?.apply(to: &updated)
+        incoming.preferences?.apply(to: &updated)
+        if updated != settings { settings = updated }
+        if let remote = incoming.subscriptions {
+            let previousActive = activeSubscription?.id
+            let merged = remote.merge(into: subscriptions)
+            subscriptions = merged.subscriptions
+            if let active = remote.active, subscriptions.contains(where: { $0.id == active }) {
+                activeSubscriptionID = active
+            } else {
+                activeSubscriptionID = subscriptions.first?.id
+            }
+            let activeChanged = activeSubscription?.id != previousActive
+            if activeChanged {
+                selectedServer = nil
+                pingResults = [:]
+            }
+            let fetch = merged.toFetch
+            Task {
+                for id in fetch { await update(id, silent: true) }
+                if activeChanged || fetch.contains(where: { $0 == activeSubscription?.id }) {
+                    scheduleReload()
+                }
+            }
+        }
+        show("Синхронизировано: изменения с \(sync.lastRemoteDevice ?? "другого устройства")")
     }
 
     // MARK: - Derived
@@ -564,6 +622,13 @@ final class MacState: ObservableObject {
     func handle(url: URL) async {
         if url.scheme?.lowercased() == "breeze" {
             switch url.host?.lowercased() {
+            case "sync":
+                if await sync.join(url.absoluteString) {
+                    show("Синхронизация подключена")
+                } else {
+                    show(sync.lastError ?? "Неверный ключ")
+                }
+                return
             case "connect", "on":
                 if !core.isConnected { await connect() }
                 return

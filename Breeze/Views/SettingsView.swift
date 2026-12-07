@@ -10,6 +10,7 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 modeSection
+                syncSection
                 automationSection
                 appearanceSection
                 routingSection
@@ -52,6 +53,26 @@ struct SettingsView: View {
             }
         } header: {
             Text("Режим")
+        }
+        .listRowBackground(Theme.card)
+    }
+
+    private var syncSection: some View {
+        Section {
+            NavigationLink {
+                SyncView()
+            } label: {
+                HStack(spacing: 14) {
+                    IconTile(systemName: "arrow.triangle.2.circlepath", color: .teal)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Синхронизация с Mac").foregroundStyle(Theme.label)
+                        Text(state.sync.enabled ? (state.sync.lastError == nil ? "включена" : "ошибка") : "выключена")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryLabel)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
         }
         .listRowBackground(Theme.card)
     }
