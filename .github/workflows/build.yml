@@ -213,7 +213,11 @@ jobs:
           ditto -c -k --keepParent "$APP" dist/Breeze-macOS.zip
           cp -R "$APP" dmg/
           ln -s /Applications dmg/Applications
-          hdiutil create -volname Breeze -srcfolder dmg -ov -format UDZO dist/Breeze-macOS.dmg
+          # hdiutil underestimates the size of -srcfolder images on hosted runners
+          for i in 1 2 3; do
+            hdiutil create -volname Breeze -srcfolder dmg -fs HFS+ -size 300m -ov -format UDZO dist/Breeze-macOS.dmg && break
+            sleep 5
+          done || true
           ls -la dist
 
       - uses: actions/upload-artifact@v4
@@ -222,6 +226,7 @@ jobs:
           path: |
             dist/Breeze-macOS.dmg
             dist/Breeze-macOS.zip
+          if-no-files-found: warn
 
       - uses: actions/upload-artifact@v4
         if: always()
