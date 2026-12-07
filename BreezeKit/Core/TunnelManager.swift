@@ -300,6 +300,14 @@ public final class TunnelManager: ObservableObject {
         if !isRetry {
             recoveryAttempted = false
         }
+        // Without the packet-tunnel appex iOS can only answer error 14 ("Update required");
+        // recreating the profile can't help, so stop here and say what is wrong.
+        if SigningInfo.tunnel() == nil {
+            let plugins = SigningInfo.pluginNames()
+            EventLog.shared.add("start refused: no packet-tunnel extension in the app (PlugIns: \(plugins.isEmpty ? "нет" : plugins.joined(separator: ",")))")
+            lastError = "В установленном Breeze нет VPN-расширения — его вырезали при подписи. Переподпишите IPA в SayoSign 1.5.6+ с выключенным «Удалить расширения» (или другим сигнером, который сохраняет PlugIns)."
+            return
+        }
         lastStart = (config, runtime, group, onDemand)
         startRequestedAt = Date()
         lastError = nil

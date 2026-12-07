@@ -66,6 +66,14 @@ public enum SigningInfo {
         return nil
     }
 
+    /// Names of every bundle in PlugIns (to see whether a signer dropped all of them or one).
+    public static func pluginNames() -> [String] {
+        guard let plugins = Foundation.Bundle.main.builtInPlugInsURL,
+              let items = try? FileManager.default.contentsOfDirectory(atPath: plugins.path)
+        else { return [] }
+        return items.sorted()
+    }
+
     static func inspect(_ bundle: Foundation.Bundle) -> Bundle {
         let profile = bundle.bundleURL.appendingPathComponent("embedded.mobileprovision")
         var entitlements: [String: Any] = [:]
@@ -118,6 +126,8 @@ public enum SigningInfo {
             describe(tunnel)
         } else {
             lines.append("tunnel extension: НЕ НАЙДЕНО")
+            let plugins = pluginNames()
+            lines.append("  PlugIns: \(plugins.isEmpty ? "НЕТ (все расширения вырезаны при подписи)" : plugins.joined(separator: ","))")
         }
         lines.append("profile groups: \(SharedGroup.profileGroups().joined(separator: ",").ifEmpty("нет"))")
         return lines.joined(separator: "\n")
