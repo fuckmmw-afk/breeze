@@ -175,7 +175,7 @@ final class CoreController: ObservableObject {
     }
 
     /// The most telling line of a sing-box log: the last FATAL/ERROR one.
-    static func lastErrorLine(_ log: String) -> String? {
+    nonisolated static func lastErrorLine(_ log: String) -> String? {
         let lines = log.split(separator: "\n").map(String.init)
         guard let line = lines.last(where: { $0.contains("FATAL") || $0.contains("ERROR") }) ?? lines.last else { return nil }
         if let range = line.range(of: "FATAL") ?? line.range(of: "ERROR") {
